@@ -1,0 +1,140 @@
+# claude-code-statusline
+
+A single-file, dependency-light **status line for [Claude Code](https://claude.com/claude-code)** that shows — at a glance — the model you're on, how many tokens you've burned (subagents included), what it's roughly costing you, an estimate of the energy used, and how long you've actually been working.
+
+```
+kungla@thinkpad:~/vdev/dream-agents | Opus 4.8 | ⬇️ 1.3M 💾 34.1M ⬆️ 86.8K 💲 ~23.72 ⚡ ~1.41kWh ⏳ 58m · 🏃 58m [opus-4-8 $21.21 · sonnet-5 $2.52]
+```
+
+It's one `bash` script. No Node, no Python, no npm install — just `bash`, `jq`, and `awk`, which you almost certainly already have.
+
+---
+
+## What it shows
+
+Reading the line left to right:
+
+| Segment | Example | Meaning |
+|---|---|---|
+| **`user@host:cwd`** | `kungla@thinkpad:~/vdev/dream-agents` | Your usual shell prompt context — who, where, which directory. Green user@host, blue path. |
+| **`\| model`** | `\| Opus 4.8` | The model the current session is running on. |
+| **⬇️ input** | `⬇️ 1.3M` | Real request **input** tokens (prompt + cache *writes*). This is fresh context you sent up. |
+| **💾 cache** | `💾 34.1M` | **Cache-read** tokens — the prior context re-submitted on every turn. Shown separately because it's usually huge and would otherwise dwarf the real numbers and look like a bug. It *is* still counted in cost and energy. |
+| **⬆️ output** | `⬆️ 86.8K` | **Output** tokens the model generated. |
+| **💲 cost** | `💲 ~23.72` | Estimated spend in USD for the whole session, all models combined. The `~` is a reminder it's an estimate. |
+| **⚡ energy** | `⚡ ~1.41kWh` | Very rough estimated energy for the session's tokens (Wh, or kWh past 1000). |
+| **⏳ elapsed** | `⏳ 58m` | Wall-clock time since the first request in this session. |
+| **🏃 active** | `🏃 58m` | **Active** time — the same clock minus the stretches where Claude was just waiting on *you* to type. When these two diverge, the gap is your thinking time. |
+| **`[ … ]`** | `[opus-4-8 $21.21 · sonnet-5 $2.52]` | Per-model cost breakdown, sorted by spend. Only appears when a session touched **2+ models** (e.g. a Haiku or Sonnet subagent under an Opus main thread). |
+
+### Why the token split matters
+
+Claude Code re-sends the growing conversation as **cache-read** tokens on every single turn, so that number climbs into the tens of millions fast. Lumping it in with your input/output would make the "real" traffic invisible. This status line keeps the three separate:
+
+- **⬇️ input** — new stuff you're paying full price for
+- **💾 cache** — re-read context, cheap per token but voluminous
+- **⬆️ output** — what the model wrote back
+
+All three feed the cost and energy figures.
+
+---
+
+## Install
+
+**1. Requirements** — `bash`, `jq`, and `awk` (gawk or busybox awk both work). Check:
+
+```bash
+command -v bash jq awk
+```
+
+If `jq` is missing: `brew install jq` (macOS) or `sudo apt install jq` (Debian/Ubuntu).
+
+**2. Grab the script** — drop it wherever you keep Claude Code config:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kungla/claude-code-statusline/main/statusline.sh \
+  -o ~/.claude/statusline-command.sh
+chmod +x ~/.claude/statusline-command.sh
+```
+
+**3. Point Claude Code at it** — add this to `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/statusline-command.sh"
+  }
+}
+```
+
+**4. Reload** — start a new Claude Code session (or `/statusline` to reconfigure). Done.
+
+> **Tip:** you can also let Claude Code wire it up for you — run `/statusline` and paste the script path.
+
+---
+
+## How it works
+
+Claude Code pipes a small JSON blob to the status line command on every render (model, cwd, session id, and the path to the session **transcript**). This script:
+
+1. **Reads the transcript** (`transcript_path`) — a JSONL file with one line per turn, each carrying `message.usage` token counts.
+2. **Includes subagents.** Subagent turns don't live in the main transcript; they sit in sibling files under `<session>/subagents/agent-*.jsonl`. The script globs those in so a fleet of subagents shows up in your totals instead of vanishing.
+3. **Dedupes by message id** so a turn split across multiple JSONL lines (text + tool_use blocks) is only counted once.
+4. **Prices each turn per-model.** Since subagents may run on a cheaper (or pricier) model than your main thread, cost is accumulated separately per model — that's what powers the `[ … ]` breakdown.
+5. **Caches the result** keyed on the size + mtime of every transcript file involved. A render only re-parses the JSONL when something actually changed, so the status line stays snappy. (Elapsed time is always recomputed live — only the raw start timestamp is cached, never a frozen "58m".)
+6. **Computes active time** by summing the gaps between consecutive turns and *excluding* any gap that ends at a genuine human prompt (that gap is you typing). Each gap is capped at 30 minutes so a laptop suspend doesn't get counted as work.
+
+The cost and energy passes are deliberately independent: if a transcript ever has a shape the time logic doesn't expect, only the time segment drops out — your token and cost numbers keep rendering.
+
+---
+
+## The numbers are estimates
+
+**Cost** is computed from a built-in rate table (USD per million tokens). Rates change and your plan may differ, so treat the figure as a ballpark, not a bill. Current table:
+
+| Model | Input | Output | Cache write | Cache read |
+|---|---|---|---|---|
+| Opus | $5 | $25 | $6.25 | $0.50 |
+| Sonnet 5 | $2 | $10 | $2.50 | $0.20 |
+| Sonnet (other) | $3 | $15 | $3.75 | $0.30 |
+| Haiku | $1 | $5 | $1.25 | $0.10 |
+| Fable / Mythos | $10 | $50 | $12.50 | $0.25 |
+
+**Energy** is an even rougher order-of-magnitude estimate (Wh per million tokens), meant to give a *sense* of scale rather than a measurement:
+
+| Model | Input | Cache read | Output |
+|---|---|---|---|
+| Opus | 270 | 22 | 5800 |
+| Sonnet | 135 | 11 | 2900 |
+| Haiku | 68 | 5.5 | 1450 |
+| Fable / Mythos | 540 | 43 | 11500 |
+
+Both tables live near the top of `statusline.sh` — edit them to match your pricing or drop the energy segment entirely if it's not your thing.
+
+---
+
+## Customizing
+
+Everything is in one readable file:
+
+- **Change rates / add a model** → the `rates()` function.
+- **Change or remove energy** → the `energy()` function and the `energy_fmt` block.
+- **Trim segments** → the final `printf` at the bottom assembles `base | model | usage | time | per-model`. Drop any variable from it.
+- **Colors** → standard ANSI escapes (`\033[36m` cyan, `\033[2m` dim, etc.).
+
+---
+
+## Compatibility
+
+- **Shell:** `bash` (uses arrays and `[[ ]]`).
+- **OS:** Linux and macOS. Uses both GNU and BSD `stat` flag forms with fallback, so it works on both.
+- **Fonts:** the emoji render best in a terminal with a decent emoji font (most modern ones). If you prefer plain text, swap the emoji in the two `printf` lines for labels like `in:` / `out:`.
+
+---
+
+## License
+
+[MIT](LICENSE) © Valter Kungla
+
+Contributions welcome — open an issue or PR.
