@@ -18,16 +18,21 @@ IFS=$'\x1f' read -r effort fast ctx_pct cc_cost <<< "$(echo "$input" | jq -r '[
   (.cost.total_cost_usd // "" | tostring)
 ] | join("\u001f")')"
 
+# Separator and color escapes are real bytes ($'...'), so model_seg is
+# printed with %s: the model name and effort come from untrusted JSON and
+# must not have their backslash sequences interpreted (%b would turn a
+# literal "\033" in display_name into a terminal escape).
+dot=$'\302\267'
 model_seg="$model_name"
-[ -n "$effort" ] && model_seg="$model_seg \302\267 $effort"
-[ -n "$fast" ] && model_seg="$model_seg \302\267 fast"
+[ -n "$effort" ] && model_seg="$model_seg $dot $effort"
+[ -n "$fast" ] && model_seg="$model_seg $dot fast"
 if [[ "$ctx_pct" =~ ^[0-9.]+$ ]]; then
   ctx_int=$(awk -v p="$ctx_pct" 'BEGIN { printf "%d", p + 0.5 }')
   # Yellow from 70%, red from 90% so a nearly full context stands out.
   ctx_color='36'
   [ "$ctx_int" -ge 70 ] && ctx_color='33'
   [ "$ctx_int" -ge 90 ] && ctx_color='31'
-  model_seg="$model_seg \302\267 \033[${ctx_color}mctx ${ctx_int}%\033[36m"
+  model_seg="$model_seg $dot "$'\033['"${ctx_color}mctx ${ctx_int}%"$'\033[36m'
 fi
 
 # --- base segment: user@host:cwd (unchanged colors) ---
@@ -41,6 +46,10 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
   cache_dir="$HOME/.claude/statusline-cache"
   mkdir -p "$cache_dir" 2>/dev/null
   session_id=$(echo "$input" | jq -r '.session_id // "default"')
+  # session_id comes from the input JSON: keep only filename-safe characters
+  # so a crafted id like "../../x" can't write outside the cache dir. Real
+  # ids are UUIDs and pass through unchanged.
+  session_id="${session_id//[^A-Za-z0-9_-]/_}"
   cache_file="$cache_dir/${session_id}.cache"
 
   # Subagent turns are NOT in the main session jsonl - they live in sibling
@@ -279,4 +288,4 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
   fi
 fi
 
-printf '%s \033[36m| %b\033[0m%s%s%s' "$base" "$model_seg" "$usage_str" "$time_str" "$pm_str"
+printf '%s \033[36m| %s\033[0m%s%s%s' "$base" "$model_seg" "$usage_str" "$time_str" "$pm_str"
