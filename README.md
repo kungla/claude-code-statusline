@@ -1,9 +1,9 @@
 # claude-code-statusline
 
-A single-file, dependency-light **status line for [Claude Code](https://claude.com/claude-code)** that shows — at a glance — the model you're on, how many tokens you've burned (subagents included), what it's roughly costing you, an estimate of the energy used, and how long you've actually been working.
+A single-file, dependency-light **status line for [Claude Code](https://claude.com/claude-code)** that shows — at a glance — the model you're on (with effort level and context usage), how many tokens you've burned (subagents included), what it's roughly costing you, an estimate of the energy used, and how long you've actually been working.
 
 ```
-kungla@thinkpad:~/vdev/dream-agents | Opus 4.8 | ⬇️ 1.3M 💾 34.1M ⬆️ 86.8K 💲 ~23.72 ⚡ ~1.41kWh ⏳ 58m · 🏃 58m [opus-4-8 $21.21 · sonnet-5 $2.52]
+kungla@thinkpad:~/vdev/dream-agents | Opus 5.5 · high · ctx 42% | ⬇️ 1.3M 💾 34.1M ⬆️ 86.8K 💲 ~14.62 (cc 13.90) ⚡ ~1.41kWh ⏳ 58m · 🏃 58m [opus-5-5 $12.71 · sonnet-5-5 $1.91]
 ```
 
 It's one `bash` script. No Node, no Python, no npm install — just `bash`, `jq`, and `awk`, which you almost certainly already have.
@@ -17,15 +17,18 @@ Reading the line left to right:
 | Segment | Example | Meaning |
 |---|---|---|
 | **`user@host:cwd`** | `kungla@thinkpad:~/vdev/dream-agents` | Your usual shell prompt context — who, where, which directory. Green user@host, blue path. |
-| **`\| model`** | `\| Opus 4.8` | The model the current session is running on. |
+| **`\| model`** | `\| Opus 5.5` | The model the current session is running on. |
+| **effort** | `· high` | Current effort level (`low`…`max`), when the model supports it. `· fast` is added when fast mode is on. |
+| **ctx** | `· ctx 42%` | How full the context window is. Turns yellow at 70% and red at 90%. |
 | **⬇️ input** | `⬇️ 1.3M` | Real request **input** tokens (prompt + cache *writes*). This is fresh context you sent up. |
 | **💾 cache** | `💾 34.1M` | **Cache-read** tokens — the prior context re-submitted on every turn. Shown separately because it's usually huge and would otherwise dwarf the real numbers and look like a bug. It *is* still counted in cost and energy. |
 | **⬆️ output** | `⬆️ 86.8K` | **Output** tokens the model generated. |
-| **💲 cost** | `💲 ~23.72` | Estimated spend in USD for the whole session, all models combined. The `~` is a reminder it's an estimate. |
+| **💲 cost** | `💲 ~14.62` | Estimated spend in USD for the whole session, all models combined. The `~` is a reminder it's an estimate. |
+| **(cc …)** | `(cc 13.90)` | Claude Code's own cost estimate (`cost.total_cost_usd`), shown dimmed as a cross-check. It resets on `/clear`, so it can be lower than the transcript-based figure. |
 | **⚡ energy** | `⚡ ~1.41kWh` | Very rough estimated energy for the session's tokens (Wh, or kWh past 1000). |
 | **⏳ elapsed** | `⏳ 58m` | Wall-clock time since the first request in this session. |
 | **🏃 active** | `🏃 58m` | **Active** time — the same clock minus the stretches where Claude was just waiting on *you* to type. When these two diverge, the gap is your thinking time. |
-| **`[ … ]`** | `[opus-4-8 $21.21 · sonnet-5 $2.52]` | Per-model cost breakdown, sorted by spend. Only appears when a session touched **2+ models** (e.g. a Haiku or Sonnet subagent under an Opus main thread). |
+| **`[ … ]`** | `[opus-5-5 $12.71 · sonnet-5-5 $1.91]` | Per-model cost breakdown, sorted by spend. Only appears when a session touched **2+ models** (e.g. a Haiku or Sonnet subagent under an Opus main thread). |
 
 ### Why the token split matters
 
@@ -63,10 +66,13 @@ chmod +x ~/.claude/statusline-command.sh
 {
   "statusLine": {
     "type": "command",
-    "command": "bash ~/.claude/statusline-command.sh"
+    "command": "bash ~/.claude/statusline-command.sh",
+    "refreshInterval": 30
   }
 }
 ```
+
+`refreshInterval` (seconds) is optional. It re-runs the script on a timer so the ⏳ elapsed clock keeps ticking while you're idle; without it the line only updates on session events. Re-runs are cheap because results are cached.
 
 **4. Reload** — start a new Claude Code session (or `/statusline` to reconfigure). Done.
 
@@ -91,15 +97,23 @@ The cost and energy passes are deliberately independent: if a transcript ever ha
 
 ## The numbers are estimates
 
-**Cost** is computed from a built-in rate table (USD per million tokens). Rates change and your plan may differ, so treat the figure as a ballpark, not a bill. Current table:
+**Cost** is computed from a built-in rate table of Anthropic API list prices (USD per million tokens). Rates change and your plan may differ, so treat the figure as a ballpark, not a bill. Current table (as of November 2026):
 
-| Model | Input | Output | Cache write | Cache read |
-|---|---|---|---|---|
-| Opus | $5 | $25 | $6.25 | $0.50 |
-| Sonnet 5 | $2 | $10 | $2.50 | $0.20 |
-| Sonnet (other) | $3 | $15 | $3.75 | $0.30 |
-| Haiku | $1 | $5 | $1.25 | $0.10 |
-| Fable / Mythos | $10 | $50 | $12.50 | $0.25 |
+| Model | Input | Output | Cache read |
+|---|---|---|---|
+| Fable / Mythos 5.2 | $8 | $40 | $0.20 |
+| Fable / Mythos 5.1 | $10 | $50 | $0.25 |
+| Fable / Mythos 5 | $10 | $50 | $1.00 |
+| Opus 5.5 | $4 | $20 | $0.20 |
+| Opus 5 / 4.x | $5 | $25 | $0.50 |
+| Sonnet 5.5 | $2 | $10 | $0.10 |
+| Sonnet 5 | $2 | $10 | $0.20 |
+| Sonnet 4.x | $3 | $15 | $0.30 |
+| Haiku 5.5 (prompt ≤ 100K) | $0.10 | $0.50 | $0.01 |
+| Haiku 5.5 (prompt > 100K) | $0.50 | $2.50 | $0.05 |
+| Haiku 4.5 | $1 | $5 | $0.10 |
+
+Cache writes are priced from the input rate: **1.25×** for 5-minute cache entries and **2×** for 1-hour entries, using the per-turn TTL breakdown in the transcript. Turns made in **fast mode** are billed at 2×. Unknown models fall back to Opus 5.5 rates. (Haiku 5.5 cache read rates assume the standard 0.1× of input.)
 
 **Energy** is an even rougher order-of-magnitude estimate (Wh per million tokens), meant to give a *sense* of scale rather than a measurement:
 
@@ -118,9 +132,9 @@ Both tables live near the top of `statusline.sh` — edit them to match your pri
 
 Everything is in one readable file:
 
-- **Change rates / add a model** → the `rates()` function.
+- **Change rates / add a model** → the `rates()` function. Specific versions must come before family fallbacks (`sonnet-5-5` before `sonnet-5` before `sonnet`).
 - **Change or remove energy** → the `energy()` function and the `energy_fmt` block.
-- **Trim segments** → the final `printf` at the bottom assembles `base | model | usage | time | per-model`. Drop any variable from it.
+- **Trim segments** → the final `printf` at the bottom assembles `base | model | usage | time | per-model`. Drop any variable from it. Effort / fast / ctx are built into `model_seg` near the top; the `(cc …)` cross-check is `cc_str`.
 - **Colors** → standard ANSI escapes (`\033[36m` cyan, `\033[2m` dim, etc.).
 
 ---

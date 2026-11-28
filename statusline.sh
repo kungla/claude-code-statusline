@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude Code statusline: user@host:cwd | model | tokens (in/out incl. subagents) | est. cost
+# Claude Code statusline: user@host:cwd | model · effort · ctx% | tokens (in/out incl. subagents) | est. cost
 input=$(cat)
 
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // empty')
@@ -7,6 +7,28 @@ cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // empty')
 
 model_name=$(echo "$input" | jq -r '.model.display_name // .model.id // "unknown"')
 transcript_path=$(echo "$input" | jq -r '.transcript_path // empty')
+
+# Extra fields Claude Code provides directly (all optional; absent on older
+# versions or before the first API response). Joined with \x1f, not a tab:
+# read collapses runs of whitespace IFS, which would shift empty fields.
+IFS=$'\x1f' read -r effort fast ctx_pct cc_cost <<< "$(echo "$input" | jq -r '[
+  (.effort.level // ""),
+  (if .fast_mode == true then "1" else "" end),
+  (.context_window.used_percentage // "" | tostring),
+  (.cost.total_cost_usd // "" | tostring)
+] | join("\u001f")')"
+
+model_seg="$model_name"
+[ -n "$effort" ] && model_seg="$model_seg \302\267 $effort"
+[ -n "$fast" ] && model_seg="$model_seg \302\267 fast"
+if [[ "$ctx_pct" =~ ^[0-9.]+$ ]]; then
+  ctx_int=$(awk -v p="$ctx_pct" 'BEGIN { printf "%d", p + 0.5 }')
+  # Yellow from 70%, red from 90% so a nearly full context stands out.
+  ctx_color='36'
+  [ "$ctx_int" -ge 70 ] && ctx_color='33'
+  [ "$ctx_int" -ge 90 ] && ctx_color='31'
+  model_seg="$model_seg \302\267 \033[${ctx_color}mctx ${ctx_int}%\033[36m"
+fi
 
 # --- base segment: user@host:cwd (unchanged colors) ---
 base=$(printf '\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m' "$(whoami)" "$(hostname -s)" "$cwd")
@@ -33,11 +55,10 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
   fi
 
   # Cache key must cover every file so a subagent finishing (or a new
-  # subagent file appearing) invalidates the cache too. "v4:" prefix bumps
-  # the key so pre-existing cache lines from an older field layout (v3 had
-  # 6 fields; v4 adds first_ts + active_seconds = 8) are treated as a miss
-  # instead of being misparsed.
-  key="v4:"
+  # subagent file appearing) invalidates the cache too. The version prefix
+  # is bumped whenever the field layout or pricing changes so stale cache
+  # lines are recomputed (v4: 8 fields; v5: Claude 5 pricing + 1h writes).
+  key="v5:"
   for f in "${files[@]}"; do
     fsize=$(stat -c '%s' "$f" 2>/dev/null || stat -f '%z' "$f" 2>/dev/null)
     fmtime=$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null)
@@ -61,13 +82,24 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
     # counted once. Cost is accumulated per-model since subagents may run on
     # a cheaper/pricier model than the main thread.
     cost_result=$(jq -n -r '
-      def rates(model):
-        if (model|test("fable";"i")) or (model|test("mythos";"i")) then {i:10, o:50, cw:12.5, cr:0.25}
-        elif (model|test("opus";"i")) then {i:5, o:25, cw:6.25, cr:0.5}
-        elif (model|test("sonnet-5";"i")) then {i:2, o:10, cw:2.5, cr:0.2}
-        elif (model|test("sonnet";"i")) then {i:3, o:15, cw:3.75, cr:0.3}
-        elif (model|test("haiku";"i")) then {i:1, o:5, cw:1.25, cr:0.1}
-        else {i:5, o:25, cw:6.25, cr:0.5}
+      # $/MTok list prices (input, output, cache read). Cache writes are
+      # derived: 1.25x input for 5-minute TTL, 2x input for 1-hour TTL.
+      # Order matters: specific versions must match before family fallbacks
+      # (e.g. "sonnet-5-5" before "sonnet-5", "opus-5-5" before "opus").
+      # $p = total prompt tokens for the request (Haiku 5.5 is tiered).
+      def rates(model; $p):
+        if   (model|test("(fable|mythos)-5-2";"i")) then {i:8,   o:40,  cr:0.20}
+        elif (model|test("(fable|mythos)-5-1";"i")) then {i:10,  o:50,  cr:0.25}
+        elif (model|test("fable|mythos";"i"))       then {i:10,  o:50,  cr:1.00}
+        elif (model|test("opus-5-5";"i"))           then {i:4,   o:20,  cr:0.20}
+        elif (model|test("opus";"i"))               then {i:5,   o:25,  cr:0.50}
+        elif (model|test("sonnet-5-5";"i"))         then {i:2,   o:10,  cr:0.10}
+        elif (model|test("sonnet-5";"i"))           then {i:2,   o:10,  cr:0.20}
+        elif (model|test("sonnet";"i"))             then {i:3,   o:15,  cr:0.30}
+        elif (model|test("haiku-5-5";"i")) then
+          (if $p > 100000 then {i:0.50, o:2.50, cr:0.05} else {i:0.10, o:0.50, cr:0.01} end)
+        elif (model|test("haiku";"i"))              then {i:1,   o:5,   cr:0.10}
+        else {i:4, o:20, cr:0.20}
         end;
       def energy(model):
         if (model|test("fable";"i")) or (model|test("mythos";"i")) then {in:540, cr:43, out:11500}
@@ -89,9 +121,15 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
             | ($u.output_tokens // 0) as $o
             | ($u.cache_creation_input_tokens // 0) as $cw
             | ($u.cache_read_input_tokens // 0) as $cr
-            | rates($m) as $r
+            # Split cache writes by TTL when the breakdown is present;
+            # otherwise treat them all as 5-minute writes.
+            | ($u.cache_creation.ephemeral_1h_input_tokens // 0) as $cw1h
+            | ([$cw - $cw1h, 0] | max) as $cw5m
+            | rates($m; $i + $cw + $cr) as $r
             | energy($m) as $e
-            | ($i/1000000*$r.i + $o/1000000*$r.o + $cw/1000000*$r.cw + $cr/1000000*$r.cr) as $mc
+            # Fast mode bills 2x on every model that offers it.
+            | (if ($u.speed // "") == "fast" then 2 else 1 end) as $speed
+            | (($i*$r.i + $o*$r.o + $cw5m*$r.i*1.25 + $cw1h*$r.i*2 + $cr*$r.cr) * $speed / 1000000) as $mc
             | .tin += ($i + $cw)
             | .tcache += $cr
             | .tout += $o
@@ -194,7 +232,13 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
     # reads re-submit the prior prefix and would otherwise dwarf the other
     # two and look like a mistake. cache tokens are still included in cost
     # and energy.
-    usage_str=$(printf ' \033[36m| \342\254\207\357\270\217 %s \360\237\222\276 %s \342\254\206\357\270\217 %s \360\237\222\262 ~%s \342\232\241 %s\033[0m' "$tin_fmt" "$tcache_fmt" "$tout_fmt" "$cost_fmt" "$energy_fmt")
+    # Claude Code's own estimate (cost.total_cost_usd) as a dim cross-check.
+    # It resets on /clear, so it can legitimately be lower than ours.
+    cc_str=""
+    if [[ "$cc_cost" =~ ^[0-9.]+$ ]]; then
+      cc_str=$(awk -v c="$cc_cost" 'BEGIN { printf " \033[2m(cc %.2f)\033[22m", c }')
+    fi
+    usage_str=$(printf ' \033[36m| \342\254\207\357\270\217 %s \360\237\222\276 %s \342\254\206\357\270\217 %s \360\237\222\262 ~%s%s \342\232\241 %s\033[0m' "$tin_fmt" "$tcache_fmt" "$tout_fmt" "$cost_fmt" "$cc_str" "$energy_fmt")
 
     # Per-model cost breakdown, only present (6th field non-empty) when 2+
     # distinct models were used this session. Entries arrive as
@@ -235,4 +279,4 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
   fi
 fi
 
-printf '%s \033[36m| %s\033[0m%s%s%s' "$base" "$model_name" "$usage_str" "$time_str" "$pm_str"
+printf '%s \033[36m| %b\033[0m%s%s%s' "$base" "$model_seg" "$usage_str" "$time_str" "$pm_str"
