@@ -66,8 +66,9 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
   # Cache key must cover every file so a subagent finishing (or a new
   # subagent file appearing) invalidates the cache too. The version prefix
   # is bumped whenever the field layout or pricing changes so stale cache
-  # lines are recomputed (v4: 8 fields; v5: Claude 5 pricing + 1h writes).
-  key="v5:"
+  # lines are recomputed (v4: 8 fields; v5: Claude 5 pricing + 1h writes;
+  # v6: Opus 4 / 4.1 at $15/$75).
+  key="v6:"
   for f in "${files[@]}"; do
     fsize=$(stat -c '%s' "$f" 2>/dev/null || stat -f '%z' "$f" 2>/dev/null)
     fmtime=$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null)
@@ -101,6 +102,9 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ] && command -v jq >/dev
         elif (model|test("(fable|mythos)-5-1";"i")) then {i:10,  o:50,  cr:0.25}
         elif (model|test("fable|mythos";"i"))       then {i:10,  o:50,  cr:1.00}
         elif (model|test("opus-5-5";"i"))           then {i:4,   o:20,  cr:0.20}
+        # Opus 4 / 4.1 (claude-opus-4-20250514, claude-opus-4-1-20250805)
+        # kept the old $15/$75 price; Opus 4.5+ dropped to $5/$25.
+        elif (model|test("opus-4(-1)?(-[0-9]{8})?($|\\[)";"i")) then {i:15, o:75, cr:1.50}
         elif (model|test("opus";"i"))               then {i:5,   o:25,  cr:0.50}
         elif (model|test("sonnet-5-5";"i"))         then {i:2,   o:10,  cr:0.10}
         elif (model|test("sonnet-5";"i"))           then {i:2,   o:10,  cr:0.20}

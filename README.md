@@ -105,7 +105,8 @@ The cost and energy passes are deliberately independent: if a transcript ever ha
 | Fable / Mythos 5.1 | $10 | $50 | $0.25 |
 | Fable / Mythos 5 | $10 | $50 | $1.00 |
 | Opus 5.5 | $4 | $20 | $0.20 |
-| Opus 5 / 4.x | $5 | $25 | $0.50 |
+| Opus 5 / 4.5–4.8 | $5 | $25 | $0.50 |
+| Opus 4 / 4.1 | $15 | $75 | $1.50 |
 | Sonnet 5.5 | $2 | $10 | $0.10 |
 | Sonnet 5 | $2 | $10 | $0.20 |
 | Sonnet 4.x | $3 | $15 | $0.30 |
@@ -113,7 +114,7 @@ The cost and energy passes are deliberately independent: if a transcript ever ha
 | Haiku 5.5 (prompt > 100K) | $0.50 | $2.50 | $0.05 |
 | Haiku 4.5 | $1 | $5 | $0.10 |
 
-Cache writes are priced from the input rate: **1.25×** for 5-minute cache entries and **2×** for 1-hour entries, using the per-turn TTL breakdown in the transcript. Turns made in **fast mode** are billed at 2×. Unknown models fall back to Opus 5.5 rates. (Haiku 5.5 cache read rates assume the standard 0.1× of input.)
+Cache writes are priced from the input rate: **1.25×** for 5-minute cache entries and **2×** for 1-hour entries, using the per-turn TTL breakdown in the transcript. Turns made in **fast mode** are billed at 2×. Unknown models fall back to Opus 5.5 rates. Haiku 5.5's tier is chosen per request from its total prompt (input + cache reads + cache writes).
 
 **Energy** is an even rougher order-of-magnitude estimate (Wh per million tokens), meant to give a *sense* of scale rather than a measurement:
 
